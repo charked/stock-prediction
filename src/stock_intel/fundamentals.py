@@ -202,15 +202,23 @@ def compute_ratios_from_statements(
     # Multi-factor score (0-100) using available pillars so banks & non-banks are handled fairly.
     pillar_scores: list[float] = []
     if roe is not None:
-        pillar_scores.append(min(100.0, max(0.0, float(roe) * 400.0)))  # 25% ROE -> 100
+        pillar_scores.append(min(100.0, max(0.0, float(roe) * 400.0)))
     if net_margin is not None:
-        pillar_scores.append(min(100.0, max(0.0, float(net_margin) * 400.0)))  # 25% margin -> 100
+        pillar_scores.append(min(100.0, max(0.0, float(net_margin) * 400.0)))
+    if op_margin is not None:
+        pillar_scores.append(min(100.0, max(0.0, float(op_margin) * 350.0)))
+    if fcf_margin is not None:
+        pillar_scores.append(min(100.0, max(0.0, 50.0 + float(fcf_margin) * 250.0)))
     if rev_growth is not None:
         pillar_scores.append(min(100.0, max(0.0, 50.0 + float(rev_growth) * 200.0)))
     if debt_to_equity is not None:
         pillar_scores.append(min(100.0, max(0.0, 100.0 - float(debt_to_equity) * 40.0)))
+    if interest_cov is not None:
+        pillar_scores.append(min(100.0, max(0.0, float(interest_cov) * 10.0)))
     if pe_ratio is not None:
         pillar_scores.append(min(100.0, max(0.0, 110.0 - float(pe_ratio) * 2.0)))
+    if pb_ratio is not None:
+        pillar_scores.append(min(100.0, max(0.0, 100.0 - float(pb_ratio) * 10.0)))
 
     fundamental_score = (
         Decimal(str(round(sum(pillar_scores) / len(pillar_scores), 2)))
@@ -234,6 +242,39 @@ def compute_ratios_from_statements(
         "ev_ebitda": ev_ebitda,
         "fundamental_score": fundamental_score,
     }
+
+
+def build_ttm_statement(
+    quarterly_rows: list[dict[str, Any]],
+    ref_date: date,
+) -> dict[str, Any] | None:
+    """Aggregate the 4 most recent point-in-time quarters into a TTM statement."""
+    visible_q = sorted(
+        [r for r in quarterly_rows if r["published_at"] <= ref_date],
+        key=lambda r: r["period_end_date"],
+        reverse=True,
+    )
+    if len(visible_q) < 4:
+        return None
+    last4 = visible_q[:4]
+    latest_q = last4[0]
+
+    flow_fields = (
+        "revenue",
+        "ebitda",
+        "operating_income",
+        "net_income",
+        "interest_expense",
+        "operating_cash_flow",
+        "capex",
+        "free_cash_flow",
+        "diluted_eps",
+    )
+    ttm = dict(latest_q)
+    for field in flow_fields:
+        vals = [q.get(field) for q in last4]
+        ttm[field] = sum(vals, Decimal("0")) if all(v is not None for v in vals) else None
+    return ttm
 
 
 def ingest_sample_fundamentals(
@@ -357,17 +398,21 @@ def ingest_sample_fundamentals(
                         cur.executemany(stmt_sql, params)
             statements_saved += len(params)
 
-        # Point-in-time ratio computation: only use ANNUAL statements published <= ref_date.
+        # Point-in-time ratio computation: prefer TTM (4 quarters) when available, else latest ANNUAL.
         visible_annual = sorted(
             [r for r in annual_rows if r["published_at"] <= ref_date],
             key=lambda r: r["period_end_date"],
             reverse=True,
         )
-        if not visible_annual:
+        ttm_stmt = build_ttm_statement(quarterly_rows, ref_date)
+        if ttm_stmt is not None:
+            latest_stmt = ttm_stmt
+            prior_stmt = visible_annual[0] if visible_annual and visible_annual[0]["period_end_date"] < ttm_stmt["period_end_date"] else (visible_annual[1] if len(visible_annual) > 1 else None)
+        elif visible_annual:
+            latest_stmt = visible_annual[0]
+            prior_stmt = visible_annual[1] if len(visible_annual) > 1 else None
+        else:
             continue
-
-        latest_stmt = visible_annual[0]
-        prior_stmt = visible_annual[1] if len(visible_annual) > 1 else None
 
         with get_connection(config) as conn:
             px_row = conn.execute(

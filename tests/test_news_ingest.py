@@ -43,13 +43,14 @@ def test_match_securities_in_text() -> None:
         (1, "RELIANCE", "Reliance Industries Limited"),
         (2, "TCS", "Tata Consultancy Services Limited"),
         (3, "ALL", "Some All Word Company"),
+        (4, "SBIN", "State Bank of India"),
     ]
     matches = match_securities_in_text(
-        "Reliance Industries and TCS report strong growth across all segments",
+        "Reliance Industries, TCS, and SBI report strong growth across all segments",
         secs,
     )
     matched_ids = {m[0] for m in matches}
-    assert matched_ids == {1, 2}
+    assert matched_ids == {1, 2, 4}
 
 
 @pytest.mark.live

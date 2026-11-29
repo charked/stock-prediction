@@ -39,7 +39,7 @@ def score_texts_with_finbert(texts: Sequence[str]) -> list[tuple[str, float]]:
 
 
 def upgrade_events_with_finbert(
-    limit: int = 30,
+    limit: int = 200,
     config: DatabaseConfig | None = None,
 ) -> dict[str, Any]:
     """Score rule_baseline_v1 events with FinBERT, measure agreement, and update DB."""

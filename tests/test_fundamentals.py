@@ -1,11 +1,13 @@
 """Unit and integration tests for Phase 7 fundamentals ingestion and ratio engine."""
 
+from datetime import date
 from decimal import Decimal
 
 import pytest
 
 from stock_intel.db import get_connection
 from stock_intel.fundamentals import (
+    build_ttm_statement,
     compute_ratios_from_statements,
     ingest_sample_fundamentals,
 )
@@ -38,6 +40,31 @@ def test_compute_ratios_handles_bank_missing_ebitda() -> None:
     assert ratios["ev_ebitda"] is None
     assert ratios["current_ratio"] is None
     assert Decimal("0") <= ratios["fundamental_score"] <= Decimal("100")
+
+
+def test_build_ttm_statement_sums_four_quarters() -> None:
+    quarters = [
+        {
+            "period_end_date": date(2026, 6, 30),
+            "published_at": date(2026, 8, 14),
+            "revenue": Decimal("100"),
+            "ebitda": Decimal("25"),
+            "operating_income": Decimal("20"),
+            "net_income": Decimal("15"),
+            "interest_expense": Decimal("2"),
+            "operating_cash_flow": Decimal("18"),
+            "capex": Decimal("-3"),
+            "free_cash_flow": Decimal("15"),
+            "diluted_eps": Decimal("5"),
+        }
+        for _ in range(4)
+    ]
+    ttm = build_ttm_statement(quarters, ref_date=date(2026, 9, 1))
+    assert ttm is not None
+    assert ttm["revenue"] == Decimal("400")
+    assert ttm["diluted_eps"] == Decimal("20")
+    # Before published_at, fewer than 4 quarters are visible -> None.
+    assert build_ttm_statement(quarters, ref_date=date(2026, 7, 1)) is None
 
 
 @pytest.mark.live

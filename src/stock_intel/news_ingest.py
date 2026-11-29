@@ -44,6 +44,19 @@ STOPWORD_SYMBOLS = {
     "WAY", "WHO", "WHY", "WIN", "YES", "YOU",
 }
 
+COMPANY_ALIASES: dict[str, str] = {
+    "sbi": "SBIN",
+    "state bank": "SBIN",
+    "maruti": "MARUTI",
+    "l&t": "LT",
+    "larsen": "LT",
+    "bajaj finance": "BAJFINANCE",
+    "bharti airtel": "BHARTIARTL",
+    "kotak bank": "KOTAKBANK",
+    "axis bank": "AXISBANK",
+    "adani ports": "ADANIPORTS",
+}
+
 EVENT_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("ORDER_WIN", ("order win", "wins order", "contract", "awarded", "bagged", "deal worth")),
     ("EARNINGS", ("q1", "q2", "q3", "q4", "quarterly", "profit", "revenue", "ebitda", "results")),
@@ -150,11 +163,22 @@ def match_securities_in_text(
     """Return [(security_id, relevance_score, match_method)] for matched NSE companies."""
     lower = text.lower()
     matches: list[tuple[int, float, str]] = []
+    matched_ids: set[int] = set()
+    symbol_to_id = {sym: sid for sid, sym, _ in securities}
+
+    for alias, target_symbol in COMPANY_ALIASES.items():
+        sid = symbol_to_id.get(target_symbol)
+        if sid is not None and re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", lower):
+            matches.append((sid, 0.95, "alias"))
+            matched_ids.add(sid)
 
     for sec_id, symbol, company_name in securities:
+        if sec_id in matched_ids:
+            continue
         short_name = _normalize_company_name(company_name)
         if len(short_name) >= 5 and re.search(rf"\b{re.escape(short_name)}\b", lower):
             matches.append((sec_id, 1.0, "company_name"))
+            matched_ids.add(sec_id)
             continue
 
         if (
@@ -163,6 +187,7 @@ def match_securities_in_text(
             and re.search(rf"\b{re.escape(symbol)}\b", text)
         ):
             matches.append((sec_id, 0.85, "exact_symbol"))
+            matched_ids.add(sec_id)
 
     return matches
 
