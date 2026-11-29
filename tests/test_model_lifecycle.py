@@ -20,6 +20,11 @@ def test_should_promote_gate() -> None:
     no, _ = should_promote(worse, champ)
     assert no is False
 
+    # Initial champion gate must reject weak models (<=50% accuracy or high Brier).
+    weak_initial = {"rank_ic": 0.01, "brier_score": 0.30, "directional_accuracy": 0.48}
+    ok_init, _ = should_promote(weak_initial, None)
+    assert ok_init is False
+
 
 def test_walk_forward_and_registry() -> None:
     df = build_feature_dataset(SAMPLE_EQUITIES)

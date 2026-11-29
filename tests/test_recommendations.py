@@ -45,5 +45,6 @@ def test_generate_recommendation_for_sample_stocks() -> None:
         assert rec["symbol"] == symbol
         assert rec["category"] in valid_categories
         assert rec["reference_price"] is not None
-        assert rec["expected_return_range"][0] < rec["expected_return_range"][1]
+        assert rec["ml_forecast_available"] is False
+        assert rec["expected_return"] is None
         assert len(rec["invalidation_conditions"]) > 10

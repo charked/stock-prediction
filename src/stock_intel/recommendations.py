@@ -6,29 +6,37 @@ from typing import Any
 
 from stock_intel.config import DatabaseConfig
 from stock_intel.features import compute_technical_features, load_price_series
+from stock_intel.ml_baseline import FEATURE_COLUMNS
+from stock_intel.model_lifecycle import load_promoted_model
 from stock_intel.research_agent import build_company_evidence
 
-ENGINE_VERSION = "rules_v1.0"
+ENGINE_VERSION = "rules_v1.1"
 
 
 def classify_recommendation(
-    fundamental_score: float,
+    fundamental_score: float | None,
     sma_200_ratio: float,
     rsi_14: float,
     vol_63d: float,
     net_news_sentiment: float,
-    ml_expected_return: float,
+    ml_expected_return: float | None,
     ml_low_confidence: bool,
 ) -> tuple[str, float, list[str], list[str]]:
     """Assign a transparent research category, composite score, pros, and cons."""
     reasons_for: list[str] = []
     reasons_against: list[str] = []
 
-    if fundamental_score >= 70.0:
+    if fundamental_score is None:
+        eff_fund_score = 50.0
+        reasons_against.append("Missing fundamental ratios (neutral 50/100 placeholder)")
+    elif fundamental_score >= 70.0:
+        eff_fund_score = fundamental_score
         reasons_for.append(f"Strong fundamental score ({fundamental_score:.1f}/100)")
     elif fundamental_score >= 55.0:
+        eff_fund_score = fundamental_score
         reasons_for.append(f"Solid fundamental score ({fundamental_score:.1f}/100)")
     else:
+        eff_fund_score = fundamental_score
         reasons_against.append(f"Weak fundamental score ({fundamental_score:.1f}/100)")
 
     tech_score = 50.0
@@ -58,28 +66,43 @@ def classify_recommendation(
     elif net_news_sentiment < -0.2:
         reasons_against.append("Recent news sentiment is net negative")
 
-    # Dampen ML contribution when model calibration is flagged as low confidence.
-    ml_weight = 0.05 if ml_low_confidence else 0.15
-    fund_weight = 0.50
-    tech_weight = 0.30
-    news_weight = 1.0 - fund_weight - tech_weight - ml_weight
+    fund_weight = 0.50 if fundamental_score is not None else 0.15
+    tech_weight = 0.35 if fundamental_score is not None else 0.65
 
-    ml_score = 50.0 + max(-40.0, min(40.0, ml_expected_return * 200.0))
-    if ml_low_confidence:
-        reasons_against.append("Quantitative ML model flagged low_confidence (price-only baseline)")
+    if ml_expected_return is None or ml_low_confidence:
+        ml_weight = 0.0
+        ml_score = 50.0
+        reasons_against.append("No promoted/calibrated ML model available for this horizon")
+    else:
+        ml_weight = 0.15
+        ml_score = 50.0 + max(-40.0, min(40.0, ml_expected_return * 200.0))
+        reasons_for.append(f"Promoted ML forecast: {ml_expected_return * 100:.1f}%")
 
+    news_weight = max(0.05, 1.0 - fund_weight - tech_weight - ml_weight)
+    total_w = fund_weight + tech_weight + news_weight + ml_weight
     composite = (
-        fund_weight * fundamental_score
+        fund_weight * eff_fund_score
         + tech_weight * max(0.0, min(100.0, tech_score))
         + news_weight * news_score
         + ml_weight * ml_score
-    )
+    ) / total_w
 
-    if fundamental_score < 40.0 and sma_200_ratio < 0.0:
+    if fundamental_score is not None and fundamental_score < 40.0 and sma_200_ratio < 0.0:
         category = "Sell review" if net_news_sentiment < -0.2 else "Avoid"
-    elif composite >= 75.0 and fundamental_score >= 70.0 and sma_200_ratio > 0.0 and vol_63d <= 0.40:
+    elif (
+        fundamental_score is not None
+        and composite >= 75.0
+        and fundamental_score >= 70.0
+        and sma_200_ratio > 0.0
+        and vol_63d <= 0.40
+    ):
         category = "Strong candidate"
-    elif composite >= 65.0 and fundamental_score >= 60.0 and vol_63d <= 0.45:
+    elif (
+        fundamental_score is not None
+        and composite >= 65.0
+        and fundamental_score >= 60.0
+        and vol_63d <= 0.45
+    ):
         category = "Buy candidate"
     elif composite >= 52.0:
         category = "Watchlist"
@@ -97,7 +120,7 @@ def generate_recommendation(
     as_of_date: date | None = None,
     config: DatabaseConfig | None = None,
 ) -> dict[str, Any]:
-    """Build an explainable research recommendation combining fundamentals, tech, and news."""
+    """Build an explainable research recommendation without fabricating ML forecasts."""
     ref_date = as_of_date or date.today()
     evidence = build_company_evidence(symbol, as_of_date=ref_date, config=config)
     sec = evidence["security"]
@@ -115,7 +138,8 @@ def generate_recommendation(
         raise ValueError(f"Insufficient price history for '{symbol}' to compute features.")
     latest_feat = feats.iloc[-1]
 
-    fundamental_score = float(fund.get("fundamental_score") or 50.0)
+    raw_fund_score = fund.get("fundamental_score")
+    fundamental_score = float(raw_fund_score) if raw_fund_score is not None else None
     sma_200_ratio = float(latest_feat["sma_200_ratio"])
     rsi_14 = float(latest_feat["rsi_14"])
     vol_63d = float(latest_feat["vol_63d"])
@@ -127,11 +151,28 @@ def generate_recommendation(
     ]
     net_news_sentiment = sum(sent_vals) / len(sent_vals) if sent_vals else 0.0
 
-    # Conservative expected return anchor based on fundamental & trend alignment.
+    # Load an actual PROMOTED ML model if available; never fabricate one.
+    promoted = load_promoted_model(horizon_days=horizon_days, config=config)
     horizon_vol = vol_63d * math.sqrt(horizon_days / 252.0)
-    base_exp_return = max(-0.20, min(0.25, ((fundamental_score - 50.0) / 500.0) + (0.2 * sma_200_ratio)))
-    prob_positive = max(0.25, min(0.75, 0.50 + base_exp_return))
-    prob_outperform = max(0.25, min(0.75, 0.50 + (float(latest_feat.get("rel_ret_63d") or 0.0) * 0.5)))
+
+    ml_expected_return: float | None = None
+    expected_return_range: tuple[float, float] | None = None
+    prob_positive: float | None = None
+    downside_risk_95: float | None = None
+    ml_low_confidence = True
+    model_version = ENGINE_VERSION
+
+    if promoted is not None and not latest_feat[list(FEATURE_COLUMNS)].isna().any():
+        x_row = feats.iloc[[-1]][list(FEATURE_COLUMNS)]
+        ml_expected_return = round(float(promoted["reg_model"].predict(x_row)[0]), 4)
+        prob_positive = round(float(promoted["clf_model"].predict_proba(x_row)[0, 1]), 4)
+        expected_return_range = (
+            round(ml_expected_return - horizon_vol, 4),
+            round(ml_expected_return + horizon_vol, 4),
+        )
+        downside_risk_95 = round(ml_expected_return - 1.65 * horizon_vol, 4)
+        ml_low_confidence = False
+        model_version = f"{ENGINE_VERSION}+{promoted['model_name']}:{promoted['version']}"
 
     category, composite, reasons_for, reasons_against = classify_recommendation(
         fundamental_score=fundamental_score,
@@ -139,9 +180,16 @@ def generate_recommendation(
         rsi_14=rsi_14,
         vol_63d=vol_63d,
         net_news_sentiment=net_news_sentiment,
-        ml_expected_return=base_exp_return,
-        ml_low_confidence=True,
+        ml_expected_return=ml_expected_return,
+        ml_low_confidence=ml_low_confidence,
     )
+
+    if fundamental_score is None:
+        confidence_level = "INSUFFICIENT_DATA"
+    elif ml_low_confidence or len(events) == 0:
+        confidence_level = "LOW"
+    else:
+        confidence_level = "MEDIUM"
 
     return {
         "symbol": sec["symbol"],
@@ -152,16 +200,14 @@ def generate_recommendation(
         "category": category,
         "composite_score": composite,
         "horizon_days": horizon_days,
-        "expected_return": round(base_exp_return, 4),
-        "expected_return_range": (
-            round(base_exp_return - horizon_vol, 4),
-            round(base_exp_return + horizon_vol, 4),
-        ),
-        "prob_positive": round(prob_positive, 4),
-        "prob_outperform_benchmark": round(prob_outperform, 4),
+        "ml_forecast_available": not ml_low_confidence,
+        "expected_return": ml_expected_return,
+        "expected_return_range": expected_return_range,
+        "prob_positive": prob_positive,
+        "prob_outperform_benchmark": None,
         "annualized_volatility": round(vol_63d, 4),
-        "downside_risk_95": round(base_exp_return - 1.65 * horizon_vol, 4),
-        "confidence_level": "LOW" if len(events) == 0 else "MEDIUM",
+        "downside_risk_95": downside_risk_95,
+        "confidence_level": confidence_level,
         "fundamental_assessment": {
             "score": fundamental_score,
             "roe": fund.get("roe"),
@@ -184,6 +230,6 @@ def generate_recommendation(
             "or material negative regulatory/litigation event occurs."
         ),
         "source_links": [e["url"] for e in events[:5] if e.get("url")],
-        "model_version": ENGINE_VERSION,
+        "model_version": model_version,
         "data_as_of": ref_date.isoformat(),
     }

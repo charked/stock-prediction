@@ -1,16 +1,22 @@
 """Controlled model improvement: walk-forward validation, registry, and weekly reports."""
 
 import json
+from pathlib import Path
 from typing import Any
 
+import joblib
 from lightgbm import LGBMClassifier, LGBMRegressor
 import numpy as np
 import pandas as pd
+from sklearn.calibration import CalibratedClassifierCV
+from sklearn.model_selection import TimeSeriesSplit
 from xgboost import XGBClassifier, XGBRegressor
 
-from stock_intel.config import DatabaseConfig
+from stock_intel.config import DatabaseConfig, PROJECT_ROOT
 from stock_intel.db import get_connection, init_all_schemas
 from stock_intel.ml_baseline import FEATURE_COLUMNS, evaluate_predictions
+
+MODELS_DIR = PROJECT_ROOT / "data" / "models"
 
 
 def walk_forward_validate(
@@ -62,7 +68,7 @@ def walk_forward_validate(
                 subsample=0.8, colsample_bytree=0.8, reg_lambda=5.0,
                 random_state=42, n_jobs=4,
             )
-            clf = XGBClassifier(
+            base_clf = XGBClassifier(
                 n_estimators=100, max_depth=3, learning_rate=0.05,
                 subsample=0.8, colsample_bytree=0.8, reg_lambda=5.0,
                 random_state=42, n_jobs=4, eval_metric="logloss",
@@ -73,7 +79,7 @@ def walk_forward_validate(
                 subsample=0.8, colsample_bytree=0.8, reg_lambda=5.0,
                 random_state=42, n_jobs=4, verbose=-1,
             )
-            clf = LGBMClassifier(
+            base_clf = LGBMClassifier(
                 n_estimators=100, max_depth=3, num_leaves=7, learning_rate=0.05,
                 subsample=0.8, colsample_bytree=0.8, reg_lambda=5.0,
                 random_state=42, n_jobs=4, verbose=-1,
@@ -81,6 +87,11 @@ def walk_forward_validate(
         else:
             raise ValueError(f"Unsupported model_type: {model_type}")
 
+        clf = CalibratedClassifierCV(
+            estimator=base_clf,
+            method="sigmoid",
+            cv=TimeSeriesSplit(n_splits=3),
+        )
         reg.fit(x_train, y_train)
         clf.fit(x_train, (y_train > 0.0).astype(int))
         metrics = evaluate_predictions(
@@ -107,17 +118,76 @@ def should_promote(
     candidate_metrics: dict[str, float],
     champion_metrics: dict[str, float] | None,
 ) -> tuple[bool, str]:
-    """Decide whether a candidate model meets promotion criteria."""
+    """Decide whether a candidate model meets strict promotion criteria."""
     if champion_metrics is None:
-        if candidate_metrics["directional_accuracy"] >= 0.45:
-            return True, "No existing champion; candidate accepted as initial baseline."
-        return False, "Rejected: directional accuracy below 0.45 minimum."
+        if (
+            candidate_metrics["directional_accuracy"] > 0.50
+            and candidate_metrics["rank_ic"] > 0.0
+            and candidate_metrics["brier_score"] < 0.25
+        ):
+            return True, "No existing champion; candidate passed baseline quality gates."
+        return (
+            False,
+            "Rejected: initial champion requires directional_accuracy > 0.50, "
+            "rank_ic > 0, and brier_score < 0.25.",
+        )
 
     better_ic = candidate_metrics["rank_ic"] > champion_metrics["rank_ic"]
     better_or_equal_brier = candidate_metrics["brier_score"] <= champion_metrics["brier_score"]
     if better_ic and better_or_equal_brier:
         return True, "Promoted: improved Rank IC without degrading Brier calibration."
     return False, "Rejected: did not outperform current champion on Rank IC and Brier score."
+
+
+def save_promoted_artifact(
+    model_name: str,
+    version: str,
+    reg_model: Any,
+    clf_model: Any,
+) -> Path:
+    """Persist promoted regressor + calibrated classifier bundle to disk."""
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    artifact_path = MODELS_DIR / f"{model_name}_{version}.joblib"
+    joblib.dump(
+        {
+            "reg_model": reg_model,
+            "clf_model": clf_model,
+            "features": list(FEATURE_COLUMNS),
+        },
+        artifact_path,
+    )
+    return artifact_path
+
+
+def load_promoted_model(
+    horizon_days: int = 63,
+    config: DatabaseConfig | None = None,
+) -> dict[str, Any] | None:
+    """Load the active PROMOTED model artifact for horizon_days, if any exists."""
+    with get_connection(config) as conn:
+        row = conn.execute(
+            """
+            SELECT model_name, version, params
+            FROM model_registry
+            WHERE horizon_days = %s AND status = 'PROMOTED'
+            ORDER BY promoted_at DESC NULLS LAST
+            LIMIT 1;
+            """,
+            (horizon_days,),
+        ).fetchone()
+    if row is None:
+        return None
+    params = row[2] or {}
+    artifact_str = params.get("artifact_path")
+    if not artifact_str:
+        return None
+    artifact_path = Path(artifact_str)
+    if not artifact_path.exists():
+        return None
+    bundle = joblib.load(artifact_path)
+    bundle["model_name"] = row[0]
+    bundle["version"] = row[1]
+    return bundle
 
 
 def register_and_maybe_promote(

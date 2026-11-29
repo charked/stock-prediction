@@ -5,6 +5,8 @@ from typing import Any
 
 from lightgbm import LGBMClassifier, LGBMRegressor
 import pandas as pd
+from sklearn.calibration import CalibratedClassifierCV
+from sklearn.model_selection import TimeSeriesSplit
 from xgboost import XGBClassifier, XGBRegressor
 
 from stock_intel.ml_baseline import (
@@ -45,7 +47,11 @@ def _train_tree_pair(
     pred_return = reg_model.predict(x_test)
 
     y_train_pos = (y_train > 0.0).astype(int)
-    clf_model = clf_factory()
+    clf_model = CalibratedClassifierCV(
+        estimator=clf_factory(),
+        method="sigmoid",
+        cv=TimeSeriesSplit(n_splits=3),
+    )
     clf_model.fit(x_train, y_train_pos)
     pred_prob = clf_model.predict_proba(x_test)[:, 1]
 

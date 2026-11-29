@@ -252,8 +252,10 @@ export default function App() {
               <p>
                 <strong>Price:</strong> INR {detail.recommendation.reference_price} |{" "}
                 <strong>63d Expected Return:</strong>{" "}
-                {(detail.recommendation.expected_return * 100).toFixed(2)}% |{" "}
-                <strong>Confidence:</strong> {detail.recommendation.confidence_level}
+                {detail.recommendation.expected_return != null
+                  ? `${(detail.recommendation.expected_return * 100).toFixed(2)}%`
+                  : "N/A (No promoted ML model)"}{" "}
+                | <strong>Confidence:</strong> {detail.recommendation.confidence_level}
               </p>
               <p><strong>Reasons For:</strong> {detail.recommendation.reasons_for.join("; ")}</p>
               <p><strong>Risks / Against:</strong> {detail.recommendation.reasons_against.join("; ")}</p>
@@ -303,7 +305,7 @@ export default function App() {
                   <td><strong>{item.symbol}</strong></td>
                   <td>{item.prediction_date}</td>
                   <td>{item.category}</td>
-                  <td>{(item.expected_return * 100).toFixed(2)}%</td>
+                  <td>{item.expected_return != null ? `${(item.expected_return * 100).toFixed(2)}%` : "N/A"}</td>
                   <td>{item.actual_return != null ? `${(item.actual_return * 100).toFixed(2)}%` : "Pending"}</td>
                   <td><span className="badge">{item.user_decision || "NONE"}</span></td>
                   <td>

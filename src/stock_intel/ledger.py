@@ -86,7 +86,7 @@ def evaluate_matured_predictions(
         pending = conn.execute(
             """
             SELECT r.id, r.security_id, r.prediction_date, r.horizon_days,
-                   r.expected_return::float8
+                   r.expected_return::float8, r.composite_score::float8
             FROM recommendations r
             LEFT JOIN prediction_outcomes po ON po.recommendation_id = r.id
             WHERE po.id IS NULL;
@@ -101,7 +101,7 @@ def evaluate_matured_predictions(
     evaluated = 0
     still_pending = 0
 
-    for rec_id, sec_id, pred_date, horizon_days, exp_return in pending:
+    for rec_id, sec_id, pred_date, horizon_days, exp_return, comp_score in pending:
         with get_connection(config) as conn:
             with conn.transaction():
                 entry_row = conn.execute(
@@ -159,7 +159,10 @@ def evaluate_matured_predictions(
                         bench_ret = (float(b_exit[0]) / float(b_entry[0])) - 1.0
                         excess_ret = actual_ret - bench_ret
 
-                directional_hit = (actual_ret > 0.0) == (float(exp_return) > 0.0)
+                if exp_return is not None:
+                    directional_hit = (actual_ret > 0.0) == (float(exp_return) > 0.0)
+                else:
+                    directional_hit = (actual_ret > 0.0) == (float(comp_score) >= 60.0)
 
                 conn.execute(
                     """

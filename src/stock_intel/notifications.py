@@ -8,13 +8,21 @@ import urllib.request
 
 def format_recommendation_alert(rec: dict[str, Any]) -> str:
     """Format a concise, high-signal alert message for a recommendation."""
-    low_ret, high_ret = rec["expected_return_range"]
+    exp_ret = rec.get("expected_return")
+    ret_range = rec.get("expected_return_range")
+    if exp_ret is not None and ret_range is not None:
+        low_ret, high_ret = ret_range
+        ret_line = (
+            f"Expected Return: {exp_ret*100:.1f}% "
+            f"(Range: {low_ret*100:.1f}% to {high_ret*100:.1f}%)\n"
+        )
+    else:
+        ret_line = "Expected Return: N/A (No promoted ML model)\n"
     return (
         f"[{rec['category']}] {rec['symbol']} ({rec.get('sector') or 'NSE'})\n"
         f"Price: INR {rec['reference_price']} ({rec['reference_date']})\n"
         f"Horizon: {rec['horizon_days']}d | Score: {rec['composite_score']}/100\n"
-        f"Expected Return: {rec['expected_return']*100:.1f}% "
-        f"(Range: {low_ret*100:.1f}% to {high_ret*100:.1f}%)\n"
+        f"{ret_line}"
         f"Confidence: {rec['confidence_level']} | Model: {rec['model_version']}"
     )
 
