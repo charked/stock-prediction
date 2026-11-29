@@ -87,6 +87,8 @@ def _to_int(value: str | None) -> int | None:
 def parse_udiff_bhavcopy_zip(
     zip_path: Path,
     symbol_to_id: dict[str, int],
+    isin_to_sec: dict[str, tuple[int, str]] | None = None,
+    detected_renames: list[tuple[int, str, str, date]] | None = None,
 ) -> tuple[list[DailyPriceRow], int]:
     """Parse an NSE UDiFF Bhavcopy zip and return (valid_rows, skipped_invalid)."""
     with zipfile.ZipFile(zip_path, "r") as zf:
@@ -107,7 +109,20 @@ def parse_udiff_bhavcopy_zip(
             continue
 
         symbol = (raw.get("TckrSymb") or "").strip().upper()
-        security_id = symbol_to_id.get(symbol)
+        isin = (raw.get("ISIN") or "").strip().upper()
+
+        security_id: int | None = None
+        if isin_to_sec is not None and isin in isin_to_sec:
+            security_id, old_symbol = isin_to_sec[isin]
+            if symbol and old_symbol != symbol and detected_renames is not None:
+                try:
+                    eff_dt = date.fromisoformat((raw.get("TradDt") or "").strip())
+                except ValueError:
+                    eff_dt = date.today()
+                detected_renames.append((security_id, old_symbol, symbol, eff_dt))
+        else:
+            security_id = symbol_to_id.get(symbol)
+
         if security_id is None:
             continue
 
@@ -160,12 +175,22 @@ def parse_udiff_bhavcopy_zip(
     return valid_rows, skipped_invalid
 
 
-def _load_nse_symbol_map(config: DatabaseConfig | None = None) -> dict[str, int]:
+def _load_nse_lookup_maps(
+    config: DatabaseConfig | None = None,
+) -> tuple[dict[str, tuple[int, str]], dict[str, int]]:
     with get_connection(config) as conn:
         rows = conn.execute(
-            "SELECT symbol, id FROM securities WHERE exchange = 'NSE';"
+            "SELECT id, symbol, isin FROM securities WHERE exchange = 'NSE';"
         ).fetchall()
-    return {str(symbol): int(sec_id) for symbol, sec_id in rows}
+    isin_to_sec: dict[str, tuple[int, str]] = {}
+    symbol_to_id: dict[str, int] = {}
+    for sec_id, symbol, isin in rows:
+        sym = str(symbol)
+        sid = int(sec_id)
+        symbol_to_id[sym] = sid
+        if isin:
+            isin_to_sec[str(isin).strip().upper()] = (sid, sym)
+    return isin_to_sec, symbol_to_id
 
 
 def _log_ingestion(
@@ -221,21 +246,28 @@ def ingest_udiff_bhavcopy(
             )
             return {"status": "HOLIDAY_OR_NO_DATA", "rows_upserted": 0, "skipped_invalid": 0}
 
-        symbol_to_id = _load_nse_symbol_map(config=config)
-        valid_rows, skipped_invalid = parse_udiff_bhavcopy_zip(path, symbol_to_id)
+        isin_to_sec, symbol_to_id = _load_nse_lookup_maps(config=config)
+        detected_renames: list[tuple[int, str, str, date]] = []
+        valid_rows, skipped_invalid = parse_udiff_bhavcopy_zip(
+            path,
+            symbol_to_id=symbol_to_id,
+            isin_to_sec=isin_to_sec,
+            detected_renames=detected_renames,
+        )
 
         upsert_sql = """
             INSERT INTO daily_prices (
                 security_id, trade_date, open_price, high_price, low_price,
-                close_price, prev_close, volume, turnover_value, trades_count, source_id
+                close_price, prev_close, adj_close, volume, turnover_value, trades_count, source_id
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (security_id, trade_date) DO UPDATE
             SET open_price = EXCLUDED.open_price,
                 high_price = EXCLUDED.high_price,
                 low_price = EXCLUDED.low_price,
                 close_price = EXCLUDED.close_price,
                 prev_close = EXCLUDED.prev_close,
+                adj_close = COALESCE(daily_prices.adj_close, EXCLUDED.adj_close),
                 volume = EXCLUDED.volume,
                 turnover_value = EXCLUDED.turnover_value,
                 trades_count = EXCLUDED.trades_count,
@@ -251,6 +283,7 @@ def ingest_udiff_bhavcopy(
                 r.low_price,
                 r.close_price,
                 r.prev_close,
+                r.close_price,
                 r.volume,
                 r.turnover_value,
                 r.trades_count,
@@ -261,6 +294,21 @@ def ingest_udiff_bhavcopy(
         with get_connection(config) as conn:
             with conn.transaction():
                 with conn.cursor() as cur:
+                    for sec_id, old_sym, new_sym, eff_dt in detected_renames:
+                        cur.execute(
+                            """
+                            INSERT INTO security_symbol_history (
+                                security_id, old_symbol, new_symbol, effective_date, source_id, notes
+                            )
+                            VALUES (%s, %s, %s, %s, %s, 'Detected via ISIN match in UDiFF Bhavcopy')
+                            ON CONFLICT (security_id, old_symbol, new_symbol) DO NOTHING;
+                            """,
+                            (sec_id, old_sym, new_sym, eff_dt, source_id),
+                        )
+                        cur.execute(
+                            "UPDATE securities SET symbol = %s, updated_at = NOW() WHERE id = %s;",
+                            (new_sym, sec_id),
+                        )
                     cur.executemany(upsert_sql, params)
 
         _log_ingestion(
