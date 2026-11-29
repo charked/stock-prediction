@@ -2,10 +2,12 @@
 
 import csv
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import io
 from pathlib import Path
+import time
+from typing import Iterator
 import urllib.error
 import urllib.request
 import zipfile
@@ -285,3 +287,64 @@ def ingest_udiff_bhavcopy(
             config=config,
         )
         raise
+
+
+def iter_weekdays(start_date: date, end_date: date) -> Iterator[date]:
+    """Yield Monday-Friday dates from start_date through end_date inclusive."""
+    current = start_date
+    while current <= end_date:
+        if current.weekday() < 5:
+            yield current
+        current += timedelta(days=1)
+
+
+def get_completed_bhavcopy_dates(
+    config: DatabaseConfig | None = None,
+) -> set[date]:
+    """Return dates already marked SUCCESS or HOLIDAY_OR_NO_DATA in ingestion_logs."""
+    with get_connection(config) as conn:
+        rows = conn.execute(
+            """
+            SELECT DISTINCT target_date
+            FROM ingestion_logs
+            WHERE run_name = 'nse_udiff_bhavcopy'
+              AND status IN ('SUCCESS', 'HOLIDAY_OR_NO_DATA')
+              AND target_date IS NOT NULL;
+            """
+        ).fetchall()
+    return {row[0] for row in rows}
+
+
+def ingest_udiff_bhavcopy_range(
+    start_date: date,
+    end_date: date,
+    delay_seconds: float = 0.5,
+    config: DatabaseConfig | None = None,
+) -> dict[str, int]:
+    """Incrementally ingest NSE UDiFF Bhavcopies for weekdays in [start_date, end_date]."""
+    init_all_schemas(config=config)
+    completed = get_completed_bhavcopy_dates(config=config)
+
+    days_ingested = 0
+    days_holiday = 0
+    days_skipped_existing = 0
+
+    for idx, day in enumerate(iter_weekdays(start_date, end_date)):
+        if day in completed:
+            days_skipped_existing += 1
+            continue
+
+        if idx > 0 and delay_seconds > 0:
+            time.sleep(delay_seconds)
+
+        result = ingest_udiff_bhavcopy(day, config=config)
+        if result["status"] == "SUCCESS":
+            days_ingested += 1
+        elif result["status"] == "HOLIDAY_OR_NO_DATA":
+            days_holiday += 1
+
+    return {
+        "days_ingested": days_ingested,
+        "days_holiday": days_holiday,
+        "days_skipped_existing": days_skipped_existing,
+    }

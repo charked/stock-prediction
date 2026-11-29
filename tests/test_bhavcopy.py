@@ -7,6 +7,8 @@ import zipfile
 from stock_intel.bhavcopy import (
     build_udiff_bhavcopy_url,
     ingest_udiff_bhavcopy,
+    ingest_udiff_bhavcopy_range,
+    iter_weekdays,
     parse_udiff_bhavcopy_zip,
 )
 from stock_intel.db import get_connection
@@ -58,3 +60,23 @@ def test_ingest_udiff_bhavcopy_real_day() -> None:
         assert row[0] == "RELIANCE"
         assert row[3] > 0
         assert row[4] >= 0
+
+
+def test_iter_weekdays_skips_weekends() -> None:
+    # 2026-11-27 is Friday, 2026-11-28 is Saturday, 2026-11-29 is Sunday, 2026-11-30 is Monday.
+    days = list(iter_weekdays(date(2026, 11, 27), date(2026, 11, 30)))
+    assert days == [date(2026, 11, 27), date(2026, 11, 30)]
+
+
+def test_ingest_udiff_bhavcopy_range_incremental() -> None:
+    start = date(2026, 11, 23)
+    end = date(2026, 11, 27)
+
+    first_run = ingest_udiff_bhavcopy_range(start, end, delay_seconds=0.3)
+    assert first_run["days_ingested"] + first_run["days_holiday"] + first_run["days_skipped_existing"] == 5
+
+    # Running the exact same range again should skip all 5 weekdays.
+    second_run = ingest_udiff_bhavcopy_range(start, end, delay_seconds=0.0)
+    assert second_run["days_ingested"] == 0
+    assert second_run["days_holiday"] == 0
+    assert second_run["days_skipped_existing"] == 5
