@@ -9,6 +9,7 @@ import psycopg
 from stock_intel.config import DatabaseConfig, PROJECT_ROOT
 
 DEFAULT_SCHEMA_PATH = PROJECT_ROOT / "sql" / "001_initial_schema.sql"
+DEFAULT_SQL_DIR = PROJECT_ROOT / "sql"
 
 
 @contextmanager
@@ -42,4 +43,20 @@ def init_schema(
     with get_connection(config) as conn:
         with conn.transaction():
             conn.execute(sql)
+
+
+def init_all_schemas(
+    sql_dir: Path | None = None,
+    config: DatabaseConfig | None = None,
+) -> list[str]:
+    """Apply all *.sql schema files in sorted filename order."""
+    directory = sql_dir or DEFAULT_SQL_DIR
+    files = sorted(directory.glob("*.sql"))
+    applied: list[str] = []
+    with get_connection(config) as conn:
+        with conn.transaction():
+            for path in files:
+                conn.execute(path.read_text(encoding="utf-8"))
+                applied.append(path.name)
+    return applied
 
