@@ -1,11 +1,15 @@
 """FastAPI backend serving market overview, stock research, and prediction ledger."""
 
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from stock_intel.config import PROJECT_ROOT
 from stock_intel.db import check_database_health, get_connection
 from stock_intel.ledger import record_user_decision
 from stock_intel.model_lifecycle import generate_weekly_performance_report
@@ -295,3 +299,15 @@ def post_decision(recommendation_id: int, body: DecisionRequest) -> dict[str, An
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"decision_id": dec_id, "status": "recorded"}
+
+
+FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
+if FRONTEND_DIST.exists():
+    assets_dir = FRONTEND_DIST / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    @app.get("/", include_in_schema=False)
+    def serve_dashboard() -> FileResponse:
+        """Serve the built React dashboard at http://localhost:8000/."""
+        return FileResponse(FRONTEND_DIST / "index.html")

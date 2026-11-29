@@ -13,6 +13,12 @@ def test_health_endpoint() -> None:
     assert resp.json()["status"] == "ok"
 
 
+def test_dashboard_root_serves_html() -> None:
+    resp = client.get("/")
+    assert resp.status_code == 200
+    assert "text/html" in resp.headers.get("content-type", "")
+
+
 def test_overview_and_stocks_endpoints() -> None:
     ov = client.get("/api/overview")
     assert ov.status_code == 200
