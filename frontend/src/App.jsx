@@ -35,36 +35,53 @@ export default function App() {
   const [stocks, setStocks] = useState([]);
   const [query, setQuery] = useState("");
   const [selectedSymbol, setSelectedSymbol] = useState("RELIANCE");
+  const [horizon, setHorizon] = useState(63);
   const [detail, setDetail] = useState(null);
   const [ledger, setLedger] = useState(null);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
+  async function fetchJson(url, opts) {
+    const res = await fetch(url, opts);
+    if (!res.ok) {
+      const msg = await res.text();
+      throw new Error(`HTTP ${res.status}: ${msg}`);
+    }
+    return res.json();
+  }
+
   useEffect(() => {
-    fetch(`${API_BASE}/api/overview`)
-      .then((r) => r.json())
+    setError("");
+    fetchJson(`${API_BASE}/api/overview`)
       .then(setOverview)
       .catch((e) => setError(String(e)));
   }, []);
 
   useEffect(() => {
     if (tab !== "stocks") return;
-    fetch(`${API_BASE}/api/stocks?q=${encodeURIComponent(query)}&limit=50`)
-      .then((r) => r.json())
+    setError("");
+    fetchJson(`${API_BASE}/api/stocks?q=${encodeURIComponent(query)}&limit=50`)
       .then(setStocks)
       .catch((e) => setError(String(e)));
   }, [tab, query]);
 
+  const loadResearch = (sym, h) => {
+    setLoading(true);
+    setError("");
+    fetchJson(`${API_BASE}/api/stocks/${encodeURIComponent(sym)}?horizon=${h}`)
+      .then(setDetail)
+      .catch((e) => setError(String(e)))
+      .finally(() => setLoading(false));
+  };
+
   useEffect(() => {
     if (tab !== "research" || !selectedSymbol) return;
-    fetch(`${API_BASE}/api/stocks/${encodeURIComponent(selectedSymbol)}`)
-      .then((r) => r.json())
-      .then(setDetail)
-      .catch((e) => setError(String(e)));
-  }, [tab, selectedSymbol]);
+    loadResearch(selectedSymbol, horizon);
+  }, [tab, selectedSymbol, horizon]);
 
   const loadLedger = () => {
-    fetch(`${API_BASE}/api/ledger`)
-      .then((r) => r.json())
+    setError("");
+    fetchJson(`${API_BASE}/api/ledger`)
       .then(setLedger)
       .catch((e) => setError(String(e)));
   };
@@ -78,8 +95,22 @@ export default function App() {
     setTab("research");
   };
 
+  const generateReport = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      await fetchJson(`${API_BASE}/api/stocks/${encodeURIComponent(selectedSymbol)}/report`, {
+        method: "POST",
+      });
+      loadResearch(selectedSymbol, horizon);
+    } catch (e) {
+      setError(String(e));
+      setLoading(false);
+    }
+  };
+
   const submitDecision = async (recId, decision) => {
-    await fetch(`${API_BASE}/api/ledger/${recId}/decision`, {
+    await fetchJson(`${API_BASE}/api/ledger/${recId}/decision`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ decision }),
@@ -110,7 +141,8 @@ export default function App() {
         </nav>
       </header>
 
-      {error && <div className="card neg">API Error: {error} (is uvicorn running on :8000?)</div>}
+      {error && <div className="card neg">API Error: {error} (is the server running on :8000?)</div>}
+      {loading && <div className="card muted">Loading...</div>}
 
       {tab === "overview" && overview && (
         <>
@@ -233,20 +265,31 @@ export default function App() {
       {tab === "research" && detail && (
         <>
           <div className="card">
-            <h2 style={{ marginTop: 0 }}>
-              {detail.evidence.security.company_name} ({detail.evidence.security.symbol})
-            </h2>
-            <p className="muted">
-              Sector: {detail.evidence.security.sector || "Unclassified"} | ISIN:{" "}
-              {detail.evidence.security.isin}
-            </p>
+            <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+              <div>
+                <h2 style={{ marginTop: 0 }}>
+                  {detail.evidence.security.company_name} ({detail.evidence.security.symbol})
+                </h2>
+                <p className="muted">
+                  Sector: {detail.evidence.security.sector || "Unclassified"} | ISIN:{" "}
+                  {detail.evidence.security.isin}
+                </p>
+              </div>
+              <div className="nav">
+                <button className={horizon === 63 ? "active" : ""} onClick={() => setHorizon(63)}>3M (63d)</button>
+                <button className={horizon === 126 ? "active" : ""} onClick={() => setHorizon(126)}>6M (126d)</button>
+                <button className={horizon === 252 ? "active" : ""} onClick={() => setHorizon(252)}>12M (252d)</button>
+                <button onClick={generateReport}>Generate Brief</button>
+              </div>
+            </div>
             <PriceChart history={detail.price_history} />
           </div>
 
-          {detail.recommendation && (
+          {detail.recommendation ? (
             <div className="card">
               <h3>
-                Recommendation: <span className="pos">{detail.recommendation.category}</span> (Score:{" "}
+                Recommendation ({detail.recommendation.horizon_days}d):{" "}
+                <span className="pos">{detail.recommendation.category}</span> (Score:{" "}
                 {detail.recommendation.composite_score}/100)
               </h3>
               <p>
@@ -261,14 +304,22 @@ export default function App() {
               <p><strong>Risks / Against:</strong> {detail.recommendation.reasons_against.join("; ")}</p>
               <p className="muted"><strong>Invalidation:</strong> {detail.recommendation.invalidation_conditions}</p>
             </div>
+          ) : (
+            <div className="card muted">
+              Insufficient historical price data (&lt;200 sessions) to compute recommendation for {detail.evidence.security.symbol}.
+            </div>
           )}
 
-          {detail.research_report && (
+          {detail.research_report ? (
             <div className="card">
               <h3>AI Research Brief ({detail.research_report.llm_model})</h3>
               <p>{detail.research_report.summary}</p>
               <p><strong>Bull Case:</strong> {detail.research_report.bull_case}</p>
               <p><strong>Bear Case:</strong> {detail.research_report.bear_case}</p>
+            </div>
+          ) : (
+            <div className="card muted">
+              No cached research brief yet. Click &quot;Generate Brief&quot; above to create one.
             </div>
           )}
         </>

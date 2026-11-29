@@ -15,6 +15,7 @@ from stock_intel.ledger import record_user_decision
 from stock_intel.model_lifecycle import generate_weekly_performance_report
 from stock_intel.recommendations import generate_recommendation
 from stock_intel.research_agent import (
+    PROMPT_VERSION,
     build_company_evidence,
     generate_company_research_report,
 )
@@ -184,8 +185,13 @@ def list_stocks(
 
 
 @app.get("/api/stocks/{symbol}")
-def stock_detail(symbol: str) -> dict[str, Any]:
-    """Return full research view: evidence, 90d prices, AI report, and recommendation."""
+def stock_detail(
+    symbol: str,
+    horizon: int = Query(default=63),
+) -> dict[str, Any]:
+    """Return research view: evidence, 90d prices, cached report, and recommendation."""
+    if horizon not in (63, 126, 252):
+        raise HTTPException(status_code=400, detail="horizon must be 63, 126, or 252.")
     sym = symbol.strip().upper()
     try:
         evidence = build_company_evidence(sym)
@@ -206,6 +212,18 @@ def stock_detail(symbol: str) -> dict[str, Any]:
             (sec_id,),
         ).fetchall()
 
+        cached_report = conn.execute(
+            """
+            SELECT as_of_date, summary, bull_case, bear_case, risks,
+                   invalidation_conditions, citations, llm_provider, llm_model
+            FROM research_reports
+            WHERE security_id = %s AND report_type = 'COMPANY_BRIEF' AND prompt_version = %s
+            ORDER BY as_of_date DESC
+            LIMIT 1;
+            """,
+            (sec_id, PROMPT_VERSION),
+        ).fetchone()
+
     price_history = [
         {
             "trade_date": r[0].isoformat(),
@@ -218,10 +236,27 @@ def stock_detail(symbol: str) -> dict[str, Any]:
         for r in reversed(px_rows)
     ]
 
-    report = generate_company_research_report(sym)
+    report = (
+        {
+            "symbol": sym,
+            "as_of_date": cached_report[0].isoformat(),
+            "cached": True,
+            "summary": cached_report[1],
+            "bull_case": cached_report[2],
+            "bear_case": cached_report[3],
+            "risks": cached_report[4],
+            "invalidation_conditions": cached_report[5],
+            "citations": cached_report[6],
+            "llm_provider": cached_report[7],
+            "llm_model": cached_report[8],
+        }
+        if cached_report
+        else None
+    )
+
     recommendation = None
     try:
-        recommendation = generate_recommendation(sym, horizon_days=63)
+        recommendation = generate_recommendation(sym, horizon_days=horizon)
     except ValueError:
         recommendation = None
 
@@ -231,6 +266,16 @@ def stock_detail(symbol: str) -> dict[str, Any]:
         "research_report": report,
         "recommendation": recommendation,
     }
+
+
+@app.post("/api/stocks/{symbol}/report")
+def generate_stock_report(symbol: str) -> dict[str, Any]:
+    """Generate or refresh an evidence-backed AI research report on demand."""
+    sym = symbol.strip().upper()
+    try:
+        return generate_company_research_report(sym, use_cache=False)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.get("/api/ledger")

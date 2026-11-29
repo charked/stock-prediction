@@ -32,13 +32,17 @@ def test_overview_and_stocks_endpoints() -> None:
 
 
 def test_stock_detail_and_ledger_endpoints() -> None:
-    detail = client.get("/api/stocks/RELIANCE")
+    report_resp = client.post("/api/stocks/RELIANCE/report")
+    assert report_resp.status_code == 200
+    assert "RELIANCE" in report_resp.json()["summary"]
+
+    detail = client.get("/api/stocks/RELIANCE?horizon=126")
     assert detail.status_code == 200
     body = detail.json()
     assert body["evidence"]["security"]["symbol"] == "RELIANCE"
     assert len(body["price_history"]) > 0
     assert body["research_report"] is not None
-    assert body["recommendation"] is not None
+    assert body["recommendation"]["horizon_days"] == 126
 
     ledger = client.get("/api/ledger")
     assert ledger.status_code == 200
