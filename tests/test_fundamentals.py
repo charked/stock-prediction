@@ -2,6 +2,8 @@
 
 from decimal import Decimal
 
+import pytest
+
 from stock_intel.db import get_connection
 from stock_intel.fundamentals import (
     compute_ratios_from_statements,
@@ -38,6 +40,7 @@ def test_compute_ratios_handles_bank_missing_ebitda() -> None:
     assert Decimal("0") <= ratios["fundamental_score"] <= Decimal("100")
 
 
+@pytest.mark.live
 def test_ingest_sample_fundamentals() -> None:
     """Verify financial statements and point-in-time ratios are stored for all 5 sample stocks."""
     summary = ingest_sample_fundamentals(SAMPLE_EQUITIES, delay_seconds=0.3)

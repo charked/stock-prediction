@@ -1,5 +1,7 @@
 """Unit and integration tests for Phase 8 RSS news ingestion and event matching."""
 
+import pytest
+
 from stock_intel.db import get_connection
 from stock_intel.news_ingest import (
     classify_event_and_sentiment,
@@ -50,6 +52,7 @@ def test_match_securities_in_text() -> None:
     assert matched_ids == {1, 2}
 
 
+@pytest.mark.live
 def test_ingest_rss_news_live() -> None:
     summary = ingest_rss_news()
     assert summary["feeds_fetched"] >= 3

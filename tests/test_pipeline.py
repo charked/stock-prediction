@@ -2,9 +2,12 @@
 
 from datetime import date
 
+import pytest
+
 from stock_intel.pipeline import run_daily_pipeline
 
 
+@pytest.mark.live
 def test_run_daily_pipeline() -> None:
     summary = run_daily_pipeline(
         as_of_date=date(2026, 11, 27),

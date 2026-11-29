@@ -4,6 +4,8 @@ from datetime import date
 from pathlib import Path
 import zipfile
 
+import pytest
+
 from stock_intel.bhavcopy import (
     build_udiff_bhavcopy_url,
     ingest_udiff_bhavcopy,
@@ -40,6 +42,7 @@ def test_parse_udiff_bhavcopy_zip_filters_and_validates(tmp_path: Path) -> None:
     assert rows[0].volume == 5000000
 
 
+@pytest.mark.live
 def test_ingest_udiff_bhavcopy_real_day() -> None:
     target = date(2026, 11, 27)
     result = ingest_udiff_bhavcopy(target)
@@ -68,6 +71,7 @@ def test_iter_weekdays_skips_weekends() -> None:
     assert days == [date(2026, 11, 27), date(2026, 11, 30)]
 
 
+@pytest.mark.live
 def test_ingest_udiff_bhavcopy_range_incremental() -> None:
     start = date(2026, 11, 23)
     end = date(2026, 11, 27)

@@ -1,5 +1,7 @@
 """Integration tests for 3-year sample backfill and corporate actions."""
 
+import pytest
+
 from stock_intel.db import get_connection
 from stock_intel.sample_backfill import (
     BENCHMARK_SYMBOL,
@@ -8,6 +10,7 @@ from stock_intel.sample_backfill import (
 )
 
 
+@pytest.mark.live
 def test_run_sample_backfill() -> None:
     """Verify 3y OHLCV history and corporate actions are populated for sample stocks + Nifty 50."""
     results = run_sample_backfill(period="3y", delay_seconds=0.3)
